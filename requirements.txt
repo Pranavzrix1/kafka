@@ -1,0 +1,27 @@
+# Kafka client for topic management
+kafka-python
+
+# Future dependencies for RAG system
+fastapi
+uvicorn
+python-multipart
+websockets
+
+# PDF processing
+PyPDF2
+pdfplumber
+
+# Vector embeddings and search
+sentence-transformers
+faiss-cpu
+numpy
+
+# LLM integration
+openai
+requests
+httpx
+
+# Utilities
+python-dotenv
+pydantic
+PyJWT

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RAG Chatbot</title>
+    <link rel="stylesheet" href="static/css/style.css">
+</head>
+<body>
+    <!-- Chat bubble trigger - fixed bottom right -->
+    <div id="chatBubble" class="chat-bubble">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="white">
+            <path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4l4 4 4-4h4c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/>
+        </svg>
+    </div>
+
+    <!-- Chat window - hidden by default -->
+    <div id="chatWindow" class="chat-window hidden">
+        <!-- Header with close button -->
+        <div class="chat-header">
+            <h3>RAG Chatbot</h3>
+            <button id="closeChat" class="close-btn">&times;</button>
+        </div>
+
+        <!-- PDF upload section -->
+        <div id="uploadSection" class="upload-section">
+            <input type="file" id="pdfInput" accept=".pdf" style="display: none;">
+            <button id="uploadBtn" class="upload-btn">📄 Upload PDF</button>
+            <div id="uploadStatus" class="upload-status"></div>
+        </div>
+
+        <!-- Messages container -->
+        <div id="messagesContainer" class="messages-container">
+            <div class="message bot-message">
+                <div class="message-content">
+                    👋 Hello! Upload a PDF document and ask me questions about it.
+                </div>
+                <div class="message-time">Just now</div>
+            </div>
+        </div>
+
+        <!-- Input section -->
+        <div class="input-section">
+            <input type="text" id="messageInput" placeholder="Ask a question..." disabled>
+            <button id="sendBtn" class="send-btn" disabled>Send</button>
+        </div>
+
+        <!-- Connection status -->
+        <div id="connectionStatus" class="connection-status">Connecting...</div>
+    </div>
+
+    <script src="static/js/app.js"></script>
+</body>
+</html>

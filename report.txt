@@ -1,0 +1,36 @@
+Here’s a clean 10-line technical report you can directly use for notes, documentation, or status update:
+
+Installed and configured Apache Kafka in KRaft mode (ZooKeeper-less) using Docker on macOS.
+
+Resolved broker startup and networking issues by correctly setting listeners and advertised listeners.
+
+Successfully started a single-node Kafka broker and verified it was running on port 9092.
+
+Deployed Kafka UI (Provectus Kafka-UI) via Docker and connected it to the Kafka broker.
+
+Validated Kafka cluster health and metadata visibility in Kafka UI.
+
+Created a topic (test-topic) with 1 partition and replication factor 1.
+
+Started a Kafka producer and sent messages to the topic.
+
+Started a Kafka consumer with a consumer group, triggering offset creation.
+
+Verified consumer group registration and offset tracking in __consumer_offsets.
+
+Confirmed end-to-end message flow and monitoring through Kafka UI.
+
+If you want, I can now:
+
+Turn this into resume bullet points
+
+Convert it into a project README
+
+Extend it into Kafka + Python / FastAPI architecture
+
+
+
+____________________
+
+command
+bash create_topics.sh

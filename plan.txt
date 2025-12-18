@@ -1,0 +1,195 @@
+Here’s your project explained in exactly 5 simple lines 👇
+
+1️⃣ Users upload PDF documents, which are parsed, chunked, and converted into embeddings.
+2️⃣ Kafka is used as an event pipeline to handle PDF upload events and user query events asynchronously.
+3️⃣ A 4-agent system (Retriever, Reasoner, Verifier, Response) processes queries with hallucination detection.
+4️⃣ Agents communicate via Kafka topics, enabling scalable and decoupled processing with verification.
+5️⃣ A chatbot interface delivers verified, confidence-scored answers from the PDFs.
+
+
+
+End-to-end flow diagram :
+
+
+┌───────────────────────────────┐
+│          USER (UI)            │
+│  - Upload PDF                 │
+│  - Ask Question               │
+└───────────────┬───────────────┘
+                │
+                ▼
+┌───────────────────────────────┐
+│        API GATEWAY             │
+│        (FastAPI)               │
+│  - Auth / Session              │
+│  - Request Validation          │
+└───────────────┬───────────────┘
+                │
+     ┌──────────┴──────────┐
+     │                     │
+     ▼                     ▼
+┌───────────────┐   ┌────────────────┐
+│ PDF UPLOAD EVT│   │ QUERY EVENT    │
+│ kafka topic   │   │ kafka topic    │
+│ pdf_ingest    │   │ user_query     │
+└───────┬───────┘   └───────┬────────┘
+        │                   │
+        ▼                   ▼
+┌──────────────────┐   ┌────────────────────┐
+│ PDF INGEST AGENT │   │ QUERY ORCHESTRATOR │
+│ - Parse PDF      │   │ - Session Context  │
+│ - Chunk Text     │   │ - Route to agents  │
+└───────┬──────────┘   └────────┬───────────┘
+        │                        │
+        ▼                        ▼
+┌──────────────────┐   ┌────────────────────┐
+│ EMBEDDING AGENT  │   │ RETRIEVER AGENT    │
+│ - Create vectors │   │ - Vector Search    │
+└───────┬──────────┘   └────────┬───────────┘
+        │                        │
+        ▼                        ▼
+┌──────────────────┐   ┌────────────────────┐
+│ VECTOR DATABASE  │   │ REASONING AGENT    │
+│ (FAISS/Qdrant)  │   │ - Context + Logic  │
+└──────────────────┘   └────────┬───────────┘
+                                 │
+                                 ▼
+                      ┌────────────────────┐
+                      │ VERIFICATION AGENT │
+                      │ - Hallucination    │
+                      │ - Answer validity  │
+                      └────────┬───────────┘
+                                 │
+                                 ▼
+                      ┌────────────────────┐
+                      │ RESPONSE AGENT     │
+                      │ - Final Answer     │
+                      │ - Formatting       │
+                      └────────┬───────────┘
+                                 │
+                                 ▼
+                      ┌────────────────────┐
+                      │ CHAT RESPONSE EVT  │
+                      │ kafka topic        │
+                      │ chatbot_response  │
+                      └────────┬───────────┘
+                                 │
+                                 ▼
+                      ┌────────────────────┐
+                      │  USER INTERFACE    │
+                      │  (Chatbot UI)      │
+                      └────────────────────┘
+
+
+
+
+
+# KAFKA-POWERED RAG CHATBOT PROJECT
+
+## PROTOTYPE DEFINITION
+A distributed document Q&A system using Kafka for event-driven architecture, where users upload PDFs and get intelligent answers through a 4-agent RAG pipeline with hallucination detection. The system features JWT authentication, WebSocket real-time chat, and uses specialized agents (Retriever, Reasoner, Verifier, Response) communicating via Kafka topics to deliver verified, confidence-scored responses with complete API gateway integration.
+
+## STEP-BY-STEP IMPLEMENTATION PLAN
+
+### Phase 1: Infrastructure Setup ✅ COMPLETED
+1. **Kafka Environment** ✅
+   - ✅ Kafka cluster running on localhost:9092 (kafka-simple container)
+   - ✅ ZooKeeper running on localhost:2181 (zookeeper-simple container)
+   - ✅ Kafka UI available at http://localhost:8080 (kafka-ui-simple container)
+   - ✅ Topics created: pdf_ingest (3 partitions), user_query (2 partitions), chatbot_response (2 partitions), agent_communication (4 partitions)
+   - ✅ Optimal configurations: retention policies, partitioning strategy, error handling
+
+2. **Project Structure** ✅ COMPLETED
+   - ✅ FastAPI backend running on localhost:8000 (rag-api container)
+   - ✅ FAISS vector database initialized with optimized search
+   - ✅ Docker services configured and integrated
+   - ✅ Pydantic models for type safety
+   - ✅ Kafka client manager with connection pooling
+   - ✅ Health check endpoints working
+
+### Phase 2: Core Services ✅ COMPLETED
+3. **PDF Processing Service** ✅ COMPLETED
+   - ✅ PDF upload endpoint (/pdf/upload) with validation
+   - ✅ Dual-method text extraction (pdfplumber + PyPDF2 fallback)
+   - ✅ Sliding window chunking algorithm (O(n) complexity)
+   - ✅ Kafka producer sending events to pdf_ingest topic
+   - ✅ File management with hash-based naming
+   - ✅ Comprehensive error handling and logging
+
+4. **Embedding Service** ✅ COMPLETED
+   - ✅ OpenAI text-embedding-3-small integration (1536 dimensions)
+   - ✅ Batch processing for API efficiency (100 texts/batch)
+   - ✅ FAISS vector store with optimized indexing
+   - ✅ Kafka consumer processing pdf_ingest events
+   - ✅ Vector similarity search API endpoints
+   - ✅ Comprehensive error handling and monitoring
+
+### Phase 3: Agent System ✅ COMPLETED
+5. **Retriever Agent** ✅ COMPLETED
+   - ✅ Vector similarity search with configurable thresholds
+   - ✅ Context retrieval from FAISS with ranking
+   - ✅ Kafka consumer processing user_query events
+   - ✅ Agent communication via agent_communication topic
+   - ✅ Query API endpoints (/query/ask, /query/health)
+   - ✅ Agent lifecycle management and monitoring
+
+6. **Reasoning Agent** ✅ COMPLETED
+   - ✅ OpenAI GPT-4o-mini integration with chain of thought
+   - ✅ Context-aware answer generation using retrieved chunks
+   - ✅ Intelligent prompt engineering with system instructions
+   - ✅ Token usage optimization and error handling
+   - ✅ Agent communication pipeline integration
+   - ✅ Response formatting and confidence scoring
+
+7. **Verification Agent** ✅ COMPLETED
+   - ✅ Hallucination detection using GPT-4o-mini LLM verification
+   - ✅ Answer confidence scoring with weighted metrics (source + hallucination)
+   - ✅ Source validation using Jaccard similarity + sequence matching
+   - ✅ Reliability threshold (0.7) with boolean confidence flags
+   - ✅ Agent communication pipeline integration
+   - ✅ Optimal DSA implementation (O(n*m) similarity, O(1) scoring)
+
+8. **Response Agent** ✅ COMPLETED
+   - ✅ Final answer formatting and delivery
+   - ✅ Confidence scoring based on context availability
+   - ✅ Source attribution and metadata handling
+   - ✅ Kafka producer for chatbot_response topic
+   - ✅ Chat API endpoints (/chat/response, /chat/health)
+   - ✅ Complete pipeline integration
+
+### Phase 4: API & UI 🔄 IN PROGRESS
+9. **FastAPI Gateway** ✅ COMPLETED
+   - ✅ JWT authentication middleware with secure session management
+   - ✅ Authenticated file upload handling with user context tracking
+   - ✅ Secure query processing endpoints with token validation
+   - ✅ WebSocket infrastructure for real-time chat (connection manager ready)
+   - ✅ Guest session creation with IP-based user IDs
+   - ✅ Session revocation and logout functionality
+   - ✅ OpenAI integration fixed (embeddings + chat completions working)
+   - ✅ Complete 4-agent pipeline operational with verification
+
+10. **Frontend Interface**
+    - Simple HTML/JS chat UI
+    - PDF upload component
+    - Real-time message display
+
+### Phase 5: Integration & Testing
+11. **End-to-End Testing**
+    - Upload test PDFs
+    - Query validation
+    - Agent communication verification
+
+12. **Monitoring & Optimization**
+    - Kafka UI monitoring
+    - Performance metrics
+    - Error handling
+
+## TECH STACK
+- **Backend**: FastAPI, Python
+- **Message Queue**: Apache Kafka
+- **Vector DB**: FAISS
+- **LLM**: gpt-4.1-nano
+- **PDF Processing**: PyPDF2, pdfplumber
+- **Embeddings**: openai text-embedding-3-small
+- **Frontend**: HTML/CSS/JavaScript
+- **Containerization**: Docker
