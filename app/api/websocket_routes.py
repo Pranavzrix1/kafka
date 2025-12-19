@@ -13,7 +13,7 @@ import json
 import asyncio
 from datetime import datetime
 import uuid
-import json
+import time
 
 from app.middleware.auth import auth_manager
 from app.core.kafka_client import kafka_manager
@@ -32,6 +32,10 @@ class ConnectionManager:
         self.connection_metadata: Dict[str, Dict] = {}
         # Response consumer task
         self.response_consumer_task = None
+        # Message deduplication
+        self.processed_messages: Set[str] = set()
+        # Polling counter for reduced logging
+        self.poll_count = 0
         
         logger.info("🔌 WebSocket connection manager initialized")
         # Start response consumer
@@ -149,67 +153,141 @@ class ConnectionManager:
             logger.error(f"❌ Failed to start response consumer: {e}")
     
     async def consume_responses(self):
-        """Consume responses from chatbot_response topic with infinite retry"""
-        consumer = None
-        retry_count = 0
-        base_delay = 2
-        max_delay = 30
+        """Consume responses with graceful degradation and timeout"""
+        max_startup_wait = 300  # 5 minutes max wait for Kafka
+        startup_timeout = time.time() + max_startup_wait
         
-        logger.info("🔄 Starting WebSocket response consumer (infinite retry)")
+        logger.info("🔄 Starting WebSocket response consumer with timeout")
         
-        while True:  # Infinite retry loop
+        while True:
             try:
-                # Try to create consumer
-                if consumer is None:
-                    consumer = kafka_manager.get_consumer("chatbot_response", "websocket_consumer")
-                    if consumer is None:
-                        retry_count += 1
-                        delay = min(base_delay * (2 ** min(retry_count - 1, 4)), max_delay)
-                        logger.warning(f"📥 Kafka unavailable - retry {retry_count} in {delay}s")
-                        await asyncio.sleep(delay)
-                        continue
-                    
-                    logger.info("✅ WebSocket consumer created for chatbot_response")
-                    retry_count = 0  # Reset on success
+                # Phase 1: Wait for Kafka with timeout
+                consumer = await self.wait_for_kafka_with_timeout(startup_timeout)
                 
-                # Message processing loop
-                logger.info("🔄 WebSocket consumer entering polling loop")
-                while True:
-                    try:
-                        # Use asyncio.to_thread to run blocking poll in thread
-                        message_batch = await asyncio.to_thread(consumer.poll, timeout_ms=1000)
-                        
-                        if message_batch:
-                            logger.info(f"📥 WebSocket consumer received {len(message_batch)} message batches")
-                            for topic_partition, messages in message_batch.items():
-                                logger.info(f"📥 Processing {len(messages)} responses from {topic_partition}")
-                                for message in messages:
-                                    await self.handle_response_message(message)
-                        else:
-                            # Log periodic heartbeat to show consumer is alive
-                            logger.debug("🔄 WebSocket consumer polling (no messages)")
-                                    
-                    except Exception as e:
-                        logger.error(f"📥 Response processing error: {e}")
-                        await asyncio.sleep(1)
-                        
+                if consumer is None:
+                    # Phase 2: Fallback mode - WebSocket still works
+                    logger.warning("🔄 Kafka unavailable - entering fallback mode")
+                    await self.fallback_mode()
+                    # Reset timeout for next attempt
+                    startup_timeout = time.time() + max_startup_wait
+                    continue
+                
+                # Phase 3: Normal operation with circuit breaker
+                logger.info("✅ Kafka connected - starting normal operation")
+                await self.consume_with_circuit_breaker(consumer)
+                
             except Exception as e:
-                retry_count += 1
-                delay = min(base_delay * (2 ** min(retry_count - 1, 4)), max_delay)
-                logger.error(f"📥 Consumer error (retry {retry_count} in {delay}s): {e}")
-                consumer = None
-                await asyncio.sleep(delay)
+                logger.error(f"📥 Consumer error: {e}")
+                await asyncio.sleep(5)
+    
+    async def wait_for_kafka_with_timeout(self, deadline):
+        """Wait for Kafka with absolute timeout"""
+        retry_count = 0
+        
+        while time.time() < deadline:
+            try:
+                consumer = kafka_manager.get_consumer("chatbot_response", "websocket_consumer")
+                if consumer:
+                    logger.info("✅ Kafka consumer created successfully")
+                    return consumer
+            except Exception as e:
+                logger.debug(f"Kafka connection attempt failed: {e}")
+            
+            retry_count += 1
+            remaining = int(deadline - time.time())
+            logger.info(f"📥 Waiting for Kafka... attempt {retry_count} ({remaining}s remaining)")
+            await asyncio.sleep(2)
+        
+        logger.warning(f"⏰ Kafka connection timeout after {300}s")
+        return None
+    
+    async def fallback_mode(self):
+        """Fallback when Kafka unavailable - WebSocket still accepts queries"""
+        logger.info("🔄 Fallback mode: WebSocket active, responses may be delayed")
+        
+        # Notify all active connections about fallback mode
+        fallback_message = {
+            "type": "system",
+            "message": "System in fallback mode - responses may be delayed",
+            "timestamp": datetime.utcnow().isoformat()
+        }
+        
+        for session_id in list(self.session_connections.keys()):
+            try:
+                await self.send_to_session(fallback_message, session_id)
+            except Exception as e:
+                logger.error(f"Failed to send fallback message to {session_id}: {e}")
+        
+        # Wait before retrying Kafka connection
+        await asyncio.sleep(30)
+    
+    async def consume_with_circuit_breaker(self, consumer):
+        """Normal consumption with circuit breaker"""
+        consecutive_errors = 0
+        max_errors = 5
+        
+        logger.info("🔄 Starting message consumption with circuit breaker")
+        
+        while consecutive_errors < max_errors:
+            try:
+                # Single poll with timeout - NO INFINITE LOOP
+                message_batch = await asyncio.to_thread(consumer.poll, timeout_ms=1000)
+                
+                if message_batch:
+                    consecutive_errors = 0  # Reset on success
+                    self.poll_count = 0  # Reset poll counter
+                    logger.info(f"📥 Received {len(message_batch)} message batches")
+                    for topic_partition, messages in message_batch.items():
+                        for message in messages:
+                            await self.handle_response_message(message)
+                else:
+                    # Reduce logging frequency - log every 30 polls (30 seconds)
+                    self.poll_count += 1
+                    if self.poll_count % 30 == 0:
+                        logger.debug(f"🔄 Consumer alive, waiting for messages ({self.poll_count}s)")
+                
+                # Prevent CPU spinning
+                await asyncio.sleep(0.1)
+                
+            except Exception as e:
+                consecutive_errors += 1
+                logger.error(f"📥 Poll error {consecutive_errors}/{max_errors}: {e}")
+                await asyncio.sleep(1)
+        
+        # Circuit breaker triggered
+        logger.warning("⚡ Circuit breaker triggered - too many consecutive errors")
+        raise Exception("Circuit breaker: too many consecutive errors")
     
     async def handle_response_message(self, message):
-        """Handle individual response message - O(1) message routing"""
+        """Handle individual response message with deduplication"""
         try:
             # Parse response data
             response_data = message.value
-            logger.info(f"📨 Response received: {response_data}")
+            query_id = response_data.get("query_id")
+            
+            # Deduplicate messages by query_id
+            if query_id in self.processed_messages:
+                logger.debug(f"🔄 Skipping duplicate message: {query_id}")
+                return
+            
+            # Mark as processed
+            self.processed_messages.add(query_id)
+            
+            # Clean up old processed messages (keep last 1000)
+            if len(self.processed_messages) > 1000:
+                # Remove oldest 200 messages
+                old_messages = list(self.processed_messages)[:200]
+                for old_msg in old_messages:
+                    self.processed_messages.discard(old_msg)
+            
+            logger.info(f"📨 Processing response: {query_id}")
             
             # Extract session info for routing
             session_id = response_data.get("session_id")
-            query_id = response_data.get("query_id")
+            
+            if not session_id:
+                logger.warning(f"⚠️ Response missing session_id: {query_id}")
+                return
             
             # Extract answer from response array or direct answer field
             answer = ""
@@ -217,10 +295,6 @@ class ConnectionManager:
                 answer = response_data["response"][0]
             else:
                 answer = response_data.get("answer", "")
-            
-            if not session_id:
-                logger.warning(f"⚠️ Response missing session_id. Full response: {response_data}")
-                return
             
             # Create WebSocket response message
             ws_message = {
@@ -232,13 +306,12 @@ class ConnectionManager:
                 "timestamp": datetime.utcnow().isoformat()
             }
             
-            # Send to WebSocket client - O(1) session lookup and send
+            # Send to WebSocket client
             await self.send_to_session(ws_message, session_id)
             
-            # 🔄 LOG: Response delivered via WebSocket
+            # Log response delivery
             flow_logger.response_delivered(query_id, "WEBSOCKET", True)
-            
-            logger.info(f"✅ Response delivered to session: {session_id}")
+            logger.info(f"✅ Response delivered: {query_id} -> {session_id}")
             
         except Exception as e:
             logger.error(f"❌ Failed to handle response message: {e}")
