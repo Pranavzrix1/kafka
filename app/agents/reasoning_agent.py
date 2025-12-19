@@ -14,6 +14,8 @@ from datetime import datetime
 from dotenv import load_dotenv
 from app.core.kafka_client import kafka_manager
 from app.models.schemas import AgentMessage
+from app.utils.flow_logger import flow_logger
+import time
 
 # Load environment variables
 load_dotenv()
@@ -116,7 +118,13 @@ class ReasoningAgent:
         try:
             # Extract agent message data
             message_data = message.value
-            logger.info(f"🧠 Processing reasoning for query: {message_data.get('query_id')}")
+            query_id = message_data.get('query_id')
+            logger.info(f"🧠 Processing reasoning for query: {query_id}")
+            
+            # 🔄 LOG: Reasoning agent started
+            flow_logger.agent_processing(query_id, "reasoning", "started", {
+                "received_from": message_data.get('from_agent')
+            })
             
             # Parse agent message
             agent_message = AgentMessage(**message_data)
@@ -127,7 +135,7 @@ class ReasoningAgent:
             context_chunks = payload.get('context_chunks', [])
             
             # Generate reasoning response using LLM
-            reasoning_result = self._generate_reasoning(original_query, context_chunks)
+            reasoning_result = self._generate_reasoning(original_query, context_chunks, query_id)
             
             # Create response message for next agent
             response_message = self._create_response_message(agent_message, reasoning_result)
@@ -135,15 +143,27 @@ class ReasoningAgent:
             # Send to next agent in pipeline
             success = self._send_to_next_agent(response_message)
             
+            # 🔄 LOG: Reasoning agent completed
+            flow_logger.agent_processing(query_id, "reasoning", "completed", {
+                "answer_generated": bool(reasoning_result.get('answer')),
+                "sent_to_next_agent": success,
+                "tokens_used": reasoning_result.get('reasoning_metadata', {}).get('tokens_used', 0)
+            })
+            
             if success:
                 logger.info(f"✅ Reasoning completed for query: {agent_message.query_id}")
             else:
                 logger.error(f"❌ Failed to send reasoning result: {agent_message.query_id}")
                 
         except Exception as e:
+            query_id = message_data.get('query_id', 'unknown') if 'message_data' in locals() else 'unknown'
+            
+            # 🔄 LOG: Reasoning agent error
+            flow_logger.error_occurred(query_id, "reasoning_processing", str(e))
+            
             logger.error(f"❌ Reasoning processing failed: {e}")
     
-    def _generate_reasoning(self, query: str, context_chunks: List[Dict]) -> Dict[str, Any]:
+    def _generate_reasoning(self, query: str, context_chunks: List[Dict], query_id: str = None) -> Dict[str, Any]:
         """
         Generate context-aware answer using LLM with chain of thought
         Returns reasoning result with answer and metadata
@@ -158,6 +178,7 @@ class ReasoningAgent:
             prompt = self._create_reasoning_prompt(query, context_text)
             
             # Call OpenAI API for reasoning
+            start_time = time.time()
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
@@ -168,6 +189,11 @@ class ReasoningAgent:
                 temperature=self.temperature,
                 stream=False
             )
+            llm_time_ms = (time.time() - start_time) * 1000
+            
+            # 🔄 LOG: LLM call completed
+            if query_id:
+                flow_logger.llm_call(query_id, self.model, response.usage.total_tokens, llm_time_ms)
             
             # Extract answer from response
             answer = response.choices[0].message.content.strip()

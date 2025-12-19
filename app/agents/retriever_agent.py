@@ -10,6 +10,8 @@ from datetime import datetime
 from app.core.kafka_client import kafka_manager
 from app.services.embedding_service import embedding_service
 from app.models.schemas import UserQuery, AgentMessage
+from app.utils.flow_logger import flow_logger
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +27,7 @@ class RetrieverAgent:
         # Optimized config - O(1) access
         self.config = {
             "max_chunks": 5,  # Top-k results
-            "min_similarity": 0.7,  # Quality threshold
+            "min_similarity": 0.3,  # Quality threshold (lowered for debugging)
             "timeout_ms": 1000  # Kafka poll timeout
         }
         
@@ -112,6 +114,11 @@ class RetrieverAgent:
         
         print(f"🔍 [RETRIEVER] Processing request: {request_id}")
         
+        # 🔄 LOG: Agent started processing
+        flow_logger.agent_processing(request_id, "retriever", "started", {
+            "question": query_data.get('question', '')[:100]
+        })
+        
         try:
             # Immediately commit message to prevent reprocessing
             self.consumer.commit()
@@ -124,7 +131,12 @@ class RetrieverAgent:
             print(f"🔎 [RETRIEVER] Starting vector search for: {request_id}")
             
             # Vector search - O(log n) FAISS search + O(k) filtering
+            start_time = time.time()
             context = self._search_context(user_query.question)
+            search_time_ms = (time.time() - start_time) * 1000
+            
+            # 🔄 LOG: Vector search completed
+            flow_logger.vector_search(request_id, len(context), search_time_ms)
             
             # Log after AI processing
             print(f"📚 [RETRIEVER] Vector search complete: {request_id} ({len(context)} chunks)")
@@ -135,12 +147,21 @@ class RetrieverAgent:
             # Send to next agent - O(1)
             success = self._send_message(response)
             
+            # 🔄 LOG: Agent completed processing
+            flow_logger.agent_processing(request_id, "retriever", "completed", {
+                "chunks_found": len(context),
+                "sent_to_next_agent": success
+            })
+            
             if success:
                 print(f"✅ [RETRIEVER] Request processed: {request_id}")
             else:
                 print(f"❌ [RETRIEVER] Send failed: {request_id}")
                 
         except Exception as e:
+            # 🔄 LOG: Agent error
+            flow_logger.error_occurred(request_id, "retriever_processing", str(e))
+            
             print(f"❌ [RETRIEVER] Processing failed for {request_id}: {e}")
             logger.error(f"Query processing failed for {request_id}: {e}")
     
@@ -155,6 +176,12 @@ class RetrieverAgent:
                 k=self.config["max_chunks"]
             )
             
+            # Debug: Show actual similarity scores
+            print(f"🔍 [RETRIEVER] Raw similarity scores:")
+            for i, chunk in enumerate(results):
+                score = chunk.get('similarity_score', 0)
+                print(f"  Chunk {i+1}: {score:.3f} - {chunk.get('source_file', 'Unknown')[:30]}...")
+            
             # Filter by threshold - O(k) where k = max_chunks
             filtered = [
                 chunk for chunk in results
@@ -162,7 +189,7 @@ class RetrieverAgent:
             ]
             
             # Already sorted by FAISS (descending similarity)
-            print(f"📚 [RETRIEVER] Found {len(filtered)} relevant chunks")
+            print(f"📚 [RETRIEVER] Found {len(filtered)} relevant chunks (threshold: {self.config['min_similarity']})")
             return filtered
             
         except Exception as e:

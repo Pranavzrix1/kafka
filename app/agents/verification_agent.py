@@ -7,6 +7,7 @@ from collections import Counter  # O(1) lookups for frequency analysis
 import os
 from app.core.kafka_client import kafka_manager
 from app.models.schemas import AgentMessage
+from app.utils.flow_logger import flow_logger
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,14 @@ class VerificationAgent:
                     logger.debug(f"🔍 Verification agent received: {message_data.get('message_type')} from {message_data.get('from_agent')} to {message_data.get('to_agent')}")
                     
                     if self._is_message_for_me(message):
-                        logger.info(f"🎯 Verification agent processing message for query: {message_data.get('query_id')}")
+                        query_id = message_data.get('query_id')
+                        logger.info(f"🎯 Verification agent processing message for query: {query_id}")
+                        
+                        # 🔄 LOG: Verification agent started
+                        flow_logger.agent_processing(query_id, "verification", "started", {
+                            "received_from": message_data.get('from_agent')
+                        })
+                        
                         asyncio.run(self._process_verification_request(message))
                     else:
                         logger.debug(f"⏭️ Verification agent skipping message not for me")
@@ -153,12 +161,25 @@ class VerificationAgent:
             # Send to response agent
             success = self._send_to_next_agent(response_message)
             
+            # 🔄 LOG: Verification agent completed
+            flow_logger.agent_processing(agent_message.query_id, "verification", "completed", {
+                "confidence_score": confidence_score,
+                "source_score": source_score,
+                "hallucination_score": hallucination_score,
+                "sent_to_next_agent": success
+            })
+            
             if success:
                 logger.info(f"✅ Verification completed - confidence: {confidence_score:.2f}")
             else:
                 logger.error(f"❌ Failed to send verification result")
             
         except Exception as e:
+            query_id = message_data.get('query_id', 'unknown') if 'message_data' in locals() else 'unknown'
+            
+            # 🔄 LOG: Verification agent error
+            flow_logger.error_occurred(query_id, "verification_processing", str(e))
+            
             logger.error(f"❌ Verification processing failed: {e}")
     
     def _send_to_next_agent(self, agent_message: AgentMessage) -> bool:

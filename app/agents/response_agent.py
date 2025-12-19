@@ -11,6 +11,7 @@ from typing import Dict, Any
 from datetime import datetime
 from app.core.kafka_client import kafka_manager
 from app.models.schemas import AgentMessage, ChatResponse
+from app.utils.flow_logger import flow_logger
 
 # Configure logging for debugging
 logger = logging.getLogger(__name__)
@@ -77,7 +78,14 @@ class ResponseAgent:
                     
                     # Only process messages for this agent
                     if self._is_message_for_me(message):
-                        logger.info(f"🎯 Response agent processing message for query: {message_data.get('query_id')}")
+                        query_id = message_data.get('query_id')
+                        logger.info(f"🎯 Response agent processing message for query: {query_id}")
+                        
+                        # 🔄 LOG: Response agent started
+                        flow_logger.agent_processing(query_id, "response", "started", {
+                            "received_from": message_data.get('from_agent')
+                        })
+                        
                         self._process_response_request(message)
                     else:
                         logger.debug(f"⏭️ Response agent skipping message not for me")
@@ -123,12 +131,29 @@ class ResponseAgent:
             # Send to chatbot response topic
             success = self._send_final_response(chat_response)
             
+            # 🔄 LOG: Response generated and sent to Kafka
+            flow_logger.response_generated(agent_message.query_id, "response_agent", len(chat_response.answer))
+            flow_logger.kafka_sent(agent_message.query_id, "chatbot_response", success)
+            
+            # 🔄 LOG: Response agent completed
+            flow_logger.agent_processing(agent_message.query_id, "response", "completed", {
+                "answer_length": len(chat_response.answer),
+                "confidence_score": chat_response.confidence_score,
+                "sources_count": len(chat_response.sources),
+                "sent_to_kafka": success
+            })
+            
             if success:
                 logger.info(f"✅ Final response sent for query: {agent_message.query_id}")
             else:
                 logger.error(f"❌ Failed to send final response: {agent_message.query_id}")
                 
         except Exception as e:
+            query_id = message_data.get('query_id', 'unknown') if 'message_data' in locals() else 'unknown'
+            
+            # 🔄 LOG: Response agent error
+            flow_logger.error_occurred(query_id, "response_processing", str(e))
+            
             logger.error(f"❌ Response processing failed: {e}")
     
     def _create_chat_response(self, agent_message: AgentMessage, reasoning_result: Dict, verification_result: Dict) -> ChatResponse:

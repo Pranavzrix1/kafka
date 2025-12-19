@@ -18,6 +18,7 @@ import json
 from app.middleware.auth import auth_manager
 from app.core.kafka_client import kafka_manager
 from app.models.schemas import UserQuery
+from app.utils.flow_logger import flow_logger
 
 class ConnectionManager:
     """WebSocket connection manager with O(1) operations"""
@@ -148,47 +149,56 @@ class ConnectionManager:
             logger.error(f"❌ Failed to start response consumer: {e}")
     
     async def consume_responses(self):
-        """Consume responses from chatbot_response topic (optional)"""
+        """Consume responses from chatbot_response topic with infinite retry"""
         consumer = None
         retry_count = 0
-        max_retries = 5  # Reduced retries
-
-        logger.info("✅ reachedddddddd")
+        base_delay = 2
+        max_delay = 30
         
-        while retry_count < max_retries:
+        logger.info("🔄 Starting WebSocket response consumer (infinite retry)")
+        
+        while True:  # Infinite retry loop
             try:
-                logger.info('consumerrrrrrr', consumer)
                 # Try to create consumer
                 if consumer is None:
                     consumer = kafka_manager.get_consumer("chatbot_response", "websocket_consumer")
                     if consumer is None:
-                        logger.info("📥 Kafka unavailable - WebSocket responses disabled")
-                        return
+                        retry_count += 1
+                        delay = min(base_delay * (2 ** min(retry_count - 1, 4)), max_delay)
+                        logger.warning(f"📥 Kafka unavailable - retry {retry_count} in {delay}s")
+                        await asyncio.sleep(delay)
+                        continue
                     
-                    logger.info("✅ Consumer created for chatbot_response")
-                    retry_count = 0
+                    logger.info("✅ WebSocket consumer created for chatbot_response")
+                    retry_count = 0  # Reset on success
                 
                 # Message processing loop
+                logger.info("🔄 WebSocket consumer entering polling loop")
                 while True:
                     try:
-                        message_batch = consumer.poll(timeout_ms=1000)
+                        # Use asyncio.to_thread to run blocking poll in thread
+                        message_batch = await asyncio.to_thread(consumer.poll, timeout_ms=1000)
                         
                         if message_batch:
+                            logger.info(f"📥 WebSocket consumer received {len(message_batch)} message batches")
                             for topic_partition, messages in message_batch.items():
+                                logger.info(f"📥 Processing {len(messages)} responses from {topic_partition}")
                                 for message in messages:
                                     await self.handle_response_message(message)
+                        else:
+                            # Log periodic heartbeat to show consumer is alive
+                            logger.debug("🔄 WebSocket consumer polling (no messages)")
                                     
                     except Exception as e:
-                        logger.debug(f"📥 Response processing error: {e}")
+                        logger.error(f"📥 Response processing error: {e}")
                         await asyncio.sleep(1)
                         
             except Exception as e:
                 retry_count += 1
-                logger.debug(f"📥 Consumer retry {retry_count}/{max_retries}: {e}")
+                delay = min(base_delay * (2 ** min(retry_count - 1, 4)), max_delay)
+                logger.error(f"📥 Consumer error (retry {retry_count} in {delay}s): {e}")
                 consumer = None
-                await asyncio.sleep(2)
-        
-        logger.info("📥 Response consumer stopped - operating without Kafka")
+                await asyncio.sleep(delay)
     
     async def handle_response_message(self, message):
         """Handle individual response message - O(1) message routing"""
@@ -224,6 +234,10 @@ class ConnectionManager:
             
             # Send to WebSocket client - O(1) session lookup and send
             await self.send_to_session(ws_message, session_id)
+            
+            # 🔄 LOG: Response delivered via WebSocket
+            flow_logger.response_delivered(query_id, "WEBSOCKET", True)
+            
             logger.info(f"✅ Response delivered to session: {session_id}")
             
         except Exception as e:
@@ -340,6 +354,9 @@ async def handle_query_message(message_data: Dict, user_id: str, session_id: str
             user_id=user_id
         )
         
+        # 🔄 LOG: Query received from WebSocket
+        flow_logger.query_received(user_query.query_id, question, session_id, user_id)
+        
         # Send acknowledgment to client
         await manager.send_personal_message({
             "type": "query_received",
@@ -355,6 +372,9 @@ async def handle_query_message(message_data: Dict, user_id: str, session_id: str
             message=user_query.model_dump(mode='json'),
             key=user_query.query_id
         )
+        
+        # 🔄 LOG: Kafka send result
+        flow_logger.kafka_sent(user_query.query_id, "user_query", success)
         
         if success:
             logger.info(f"✅ WebSocket query submitted: {user_query.query_id}")
